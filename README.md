@@ -70,8 +70,9 @@ It connects live to Google Sheets data and provides real-time GP (Gross Profit) 
 | Charts | Chart.js 4.4.1 |
 | PDF | jsPDF 2.5.1 + AutoTable 3.8.2 |
 | Excel | SheetJS (XLSX) 0.18.5 |
-| Data Source | Google Sheets API v4 |
-| Storage | localStorage (11 keys) |
+| Auth | Google Identity Services (OAuth) + Admin allowlist |
+| Data Source | Google Sheets API v4 (user's own credentials) |
+| Storage | localStorage (config only — token kept in memory) |
 | Hosting | Any static host (GitHub Pages, Netlify, Vercel) |
 
 ---
@@ -104,15 +105,17 @@ It connects live to Google Sheets data and provides real-time GP (Gross Profit) 
 
 ## Quick Start
 
-1. Get a **Google Sheets API key** from [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
-2. Enable **Google Sheets API** in your project
-3. Make your sheets **publicly readable** (or use service account)
-4. Open `index.html` in a browser
-5. Click **⚙ Sheets** → Paste your API key → Save
-6. Configure sheet IDs if different from defaults
-7. Click **↻ Refresh** to load data
+ProfitEdge Pro uses **Sign in with Google** (OAuth) + an **Admin‑controlled user allowlist** — sheets stay
+**private** and no API key is stored.
 
-See `SETUP.md` for detailed deployment instructions.
+1. Create a **Google OAuth Client ID** (Web app) in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) and add your site URL as an authorized origin.
+2. Create an **Access‑Control Sheet** with a tab named **Users** (headers: Email, Name, Role, Enabled, AddedOn).
+3. Deploy (GitHub Pages / Netlify / Vercel) and open your URL.
+4. Click **⚙ Setup** → paste the **Client ID** + **Access‑Control Sheet ID** → Save.
+5. **Sign in with Google** → **🔑 Admin unlock (PIN)** → add your team in **👥 Users**.
+6. Share the data sheets with each enabled user's Google account.
+
+See `SETUP.md` for the full step‑by‑step. *(Google login needs a real registered origin — use your deployed URL, not the claude.ai preview.)*
 
 ---
 

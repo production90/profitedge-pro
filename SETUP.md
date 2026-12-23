@@ -1,116 +1,122 @@
 # ProfitEdge Pro — Setup & Deployment Guide
 
-## Prerequisites
+ProfitEdge Pro now uses **Sign in with Google** (OAuth) plus an **Admin‑controlled user allowlist**.
+Each person logs in with their own Google account; the app reads your sheets **with their credentials**, so your
+sheets stay **private** (shared only with the people you choose). A user gets in only after the **Admin adds and
+enables** their account. No API key is stored, and nothing is made public.
 
-- A Google Cloud project with **Google Sheets API** enabled
-- An API key from Google Cloud Console
-- Your DEPL Google Sheets with data (Selling Rates, ZBC, Order sheets)
-- A web browser (Chrome, Edge, Firefox, Safari)
-
----
-
-## Step 1: Get a Google Sheets API Key
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com)
-2. Create a new project (or use existing)
-3. Navigate to **APIs & Services → Library**
-4. Search for **Google Sheets API** → Click **Enable**
-5. Go to **APIs & Services → Credentials**
-6. Click **Create Credentials → API Key**
-7. Copy the key — you'll paste it into ProfitEdge Pro
-
-### Restrict the API Key (Recommended)
-- Under **API restrictions**, select **Restrict key**
-- Choose **Google Sheets API** only
-- Under **Website restrictions**, add your deployment URL
+> Works on any static host (GitHub Pages, Netlify, Vercel, your own server). It does **not** work inside the
+> claude.ai artifact preview — Google requires a registered website origin, so test on your real URL.
 
 ---
 
-## Step 2: Prepare Your Sheets
+## Overview of what you set up (once)
 
-Ensure each sheet is either:
-- **Publicly viewable** (Share → Anyone with the link → Viewer), OR
-- Accessible via your API key's service account
-
-### Required Sheet IDs
-Find the ID in each sheet's URL: `docs.google.com/spreadsheets/d/{SHEET_ID}/edit`
-
-| Sheet | Purpose |
-|-------|---------|
-| Selling Rates v2 | Customer selling prices per model |
-| ZBC Monthly | Zero Based Cost data per month tab |
-| 18″ Tor Orders | PO and dispatch for 18″ fans |
-| 16″ Falcon Orders | PO and dispatch for 16″ fans |
-| 20″ Farrata Orders | PO and dispatch for 20″ fans |
-| Dispatch Summary | Day-to-day line-wise production |
+1. A **Google OAuth Client ID** (Google Cloud Console) with your site URL as an authorized origin.
+2. An **Access‑Control Google Sheet** with a tab named **Users**.
+3. First login: sign in with Google → unlock with the **Admin PIN** → add your team in **👥 Users**.
+4. Share the data sheets (and the Access‑Control sheet) with each person's Google account.
 
 ---
 
-## Step 3: Deploy
+## Step 1 — Create a Google OAuth Client ID
 
-### Option A: Local (Just open it)
-```
-Open index.html in your browser
-```
+1. Go to [Google Cloud Console](https://console.cloud.google.com) → create/select a project.
+2. **APIs & Services → Library** → enable **Google Sheets API**.
+3. **APIs & Services → OAuth consent screen**:
+   - User type: **External**
+   - Fill app name, support email, developer email.
+   - **Scopes**: add `.../auth/spreadsheets` and `.../auth/userinfo.email`.
+   - **Test users**: add every Gmail address that will use ProfitEdge (up to 100).
+     *(While the app is in “Testing”, users see a one‑time “Google hasn't verified this app → Advanced → Continue” screen. That's normal.)*
+4. **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
+   - Application type: **Web application**
+   - **Authorized JavaScript origins**: add your exact site origin(s), e.g.
+     - `https://YOUR_USER.github.io` (GitHub Pages)
+     - `http://localhost:8000` (for local testing)
+   - Create → copy the **Client ID** (ends with `.apps.googleusercontent.com`).
 
-### Option B: GitHub Pages
+---
+
+## Step 2 — Create the Access‑Control Sheet
+
+1. Create a new Google Sheet (or use a tab in your master sheet).
+2. Name one tab exactly **`Users`**.
+3. Put these headers in row 1:
+
+   | A | B | C | D | E |
+   |---|---|---|---|---|
+   | Email | Name | Role | Enabled | AddedOn |
+
+4. Copy the Sheet ID from its URL: `docs.google.com/spreadsheets/d/{SHEET_ID}/edit`.
+5. Share this sheet as **Editor** with the Admin's Google account (and Viewer with staff is optional — the app
+   also works if it's shared only as each person is enabled).
+
+**Roles** (column C) are one of: `admin`, `ceo`, `scm`, `pm`, `viewer`.
+**Enabled** (column D) is `TRUE` / `FALSE`.
+
+---
+
+## Step 3 — Deploy the app
+
+### GitHub Pages
 ```bash
-git init
-git add .
-git commit -m "ProfitEdge Pro initial deploy"
-git remote add origin https://github.com/YOUR_ORG/profitedge-pro.git
-git push -u origin main
+git push    # the repo is already set up
 ```
-Then enable GitHub Pages in repo Settings → Pages → Source: main branch.
+Repo **Settings → Pages → Source: Deploy from a branch → main / (root)**. Your URL:
+`https://YOUR_USER.github.io/profitedge-pro/`
 
-### Option C: Netlify
-1. Go to [netlify.com](https://netlify.com)
-2. Drag the `profitedge-pro` folder onto the deploy area
-3. Done — you get a live URL instantly
+### Netlify / Vercel
+Drag the folder onto [netlify.com](https://netlify.com), or run `vercel` in the folder. Both deploy **private**
+repos with full functionality.
 
-### Option D: Vercel
-```bash
-npm i -g vercel
-cd profitedge-pro
-vercel
-```
-
-### Option E: Own Server (Nginx/Apache)
-Copy `index.html` to your web root:
-```bash
-cp index.html /var/www/html/profitedge/
-```
+> Whatever URL you land on, add it to **Authorized JavaScript origins** in Step 1.
 
 ---
 
-## Step 4: Configure in Browser
+## Step 4 — First run (bootstrap the Admin)
 
-1. Open the deployed URL
-2. Login as **Admin** (default PIN: check with system owner)
-3. Click **⚙ Sheets** in the toolbar
-4. Paste your **Google Sheets API Key**
-5. Verify/update the **Sheet IDs** if different from defaults
-6. Click **Save** → **↻ Refresh**
-7. Data should load within seconds
+1. Open your deployed URL → the **Sign in** screen appears.
+2. Click **⚙ Setup (Admin — first run)** → paste your **Client ID** and **Access‑Control Sheet ID** → **Save**.
+3. Click **Sign in with Google** and consent.
+4. You'll see **“Awaiting approval”** (you're not in the list yet). Click **🔑 Admin unlock (PIN)** and enter the Admin PIN.
+5. You're now in as Admin. Click **👥 Users** → add yourself and your team (email, name, role) → they're enabled by default.
+6. In Google Drive, **share the data sheets** (Selling Rates, ZBC, the three order sheets, Dispatch Summary) with
+   each person's Google account so their dashboard has data.
+
+From then on, enabled users just click **Sign in with Google** and go straight in.
+
+---
+
+## Managing users (anytime)
+
+Admin → **👥 Users**:
+- **Add** a Google email with a role (enabled immediately).
+- **Change role** from the dropdown.
+- **Enable / Disable** — a disabled user is locked out at next login.
+
+All changes are written to the **Users** tab, so they apply on every device.
 
 ---
 
 ## Troubleshooting
 
-| Issue | Solution |
-|-------|---------|
-| "API key not set" | Click ⚙ Sheets and paste your API key |
-| Sheets not loading | Verify sheet is shared as "Anyone with link" |
-| CORS errors | Use API key approach (not OAuth) for public sheets |
-| Charts not showing | Wait for Chart.js CDN to load, or check network |
-| PDF download fails | Ensure jsPDF CDN loads (check browser console) |
+| Issue | Fix |
+|-------|-----|
+| `redirect_uri_mismatch` / `origin` error | Add your exact site URL to **Authorized JavaScript origins** (Step 1). |
+| Login works but **no data** | Share the data sheets with that user's Google account (Drive → Share). |
+| “Awaiting approval” for a known user | Open **👥 Users** and set **Enabled** = TRUE for their email. |
+| Can't load the access list | Check the **Access‑Control Sheet ID** in ⚙ Setup; the tab must be named **Users** and shared with you as Editor. |
+| “Google hasn't verified this app” | Expected in Testing mode → **Advanced → Continue**. Add the user under **Test users**. |
+| Doesn't work in the claude.ai preview | Expected — Google needs a registered origin. Use your GitHub Pages / Netlify URL. |
 
 ---
 
-## Security Notes
+## Security notes
 
-- API key is stored in browser localStorage (per-device)
-- No data is sent to any server except Google Sheets API
-- All processing happens client-side in the browser
-- Role-based access is UI-level (not server-enforced)
-- For production use, restrict API key to your domain
+- The OAuth **access token lives only in memory** (never saved to disk).
+- Sheets are read with **each user's own Google credentials** — nothing is made public, no shared API key.
+- Access is gated by the **Admin allowlist** (the `Users` tab) plus Google sign‑in.
+- The Admin **PIN** is a master key for the first‑run bootstrap and for switching roles; change `ADMIN_PIN` in
+  `index.html` before going live.
+- Role‑based blurring/visibility is UI‑level; true data privacy comes from **who each sheet is shared with** in Drive.
