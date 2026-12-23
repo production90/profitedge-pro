@@ -404,6 +404,7 @@ body.mode-viewer::after{content:'👁 VIEW ONLY — Login to access full data';p
       <div style="font-size:11px;opacity:.8;margin:10px 0 6px">Access-Control Sheet ID <span style="opacity:.6">(tab named “Users”)</span></div>
       <input id="set-acl" placeholder="Google Sheet ID" style="width:100%;padding:9px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.1);color:#fff;font-size:12px;box-sizing:border-box">
       <button onclick="saveSetup()" style="margin-top:12px;width:100%;padding:10px;border:0;border-radius:8px;background:#5b6fe0;color:#fff;font-weight:600;cursor:pointer">Save setup</button>
+      <button onclick="resetSetup()" style="margin-top:8px;width:100%;padding:9px;border:1px solid rgba(255,255,255,.25);border-radius:8px;background:transparent;color:#ffd0c8;font-weight:600;cursor:pointer;font-size:12px">↺ Reset setup (clear &amp; start over)</button>
     </div>
   </div>
 </div>
@@ -1340,6 +1341,17 @@ function saveSetup(){
   localStorage.setItem('pe_acl_sheet',document.getElementById('set-acl').value.trim());
   _tokenClient=null;_initTokenClient();
   showSetup(false);authStatus('Saved. Now click “Sign in with Google”.');
+}
+function resetSetup(){
+  if(!confirm('Clear the saved Google Client ID and Access-Control Sheet ID, sign out, and start Setup over?'))return;
+  try{
+    localStorage.removeItem('pe_google_client_id');
+    localStorage.removeItem('pe_acl_sheet');
+  }catch(e){}
+  _accessToken='';_currentUser=null;_tokenClient=null;
+  const a=document.getElementById('set-cid'),b=document.getElementById('set-acl');
+  if(a)a.value='';if(b)b.value='';
+  location.reload();
 }
 function showPending(email,known){
   const lo=document.getElementById('login-overlay');if(lo)lo.style.display='none';
