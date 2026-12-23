@@ -1115,19 +1115,28 @@ const mcp={
   callTool:async function(server,tool,params){
     if(!_accessToken)throw new Error('Not signed in');
     if(server==='Google Drive'&&tool==='read_file_content'){
-      const url=_GSHEETS_BASE+params.fileId+'?fields=sheets.data.rowData.values.formattedValue';
+      // Return each tab as "### Sheet Name: <title>" + a Markdown table — the format parseTabs/parseMD expect.
+      const url=_GSHEETS_BASE+params.fileId+'?fields='+encodeURIComponent('sheets(properties.title,data.rowData.values.formattedValue)');
       const r=await fetch(url,{headers:_authHeaders()});if(!r.ok)throw new Error('Drive read failed: '+r.status);
       const d=await r.json();
-      // Convert to text format
-      let txt='';
-      if(d.sheets){d.sheets.forEach(s=>{
-        const rows=s.data?.[0]?.rowData||[];
-        rows.forEach(row=>{
-          const cells=(row.values||[]).map(v=>v?.formattedValue||'');
-          txt+=cells.join('\t')+'\n';
-        });
-      })}
-      return txt;
+      let out='';
+      (d.sheets||[]).forEach(s=>{
+        const title=(s.properties&&s.properties.title)||'Sheet';
+        const rowData=(s.data&&s.data[0]&&s.data[0].rowData)||[];
+        const matrix=rowData.map(row=>(row.values||[]).map(v=>(v&&v.formattedValue!=null?String(v.formattedValue):'')));
+        while(matrix.length&&matrix[matrix.length-1].every(c=>c===''))matrix.pop();   // trim empty trailing rows
+        out+='### Sheet Name: '+title+'\n';
+        if(matrix.length){
+          const cols=Math.max.apply(null,matrix.map(r=>r.length).concat(1));
+          const cell=c=>String(c==null?'':c).replace(/\|/g,'/').replace(/\r?\n/g,' ');
+          const line=cells=>'| '+Array.from({length:cols},(_,i)=>cell(cells[i]||'')).join(' | ')+' |';
+          out+=line(matrix[0])+'\n';
+          out+='| '+Array.from({length:cols},()=>'---').join(' | ')+' |\n';
+          for(let i=1;i<matrix.length;i++)out+=line(matrix[i])+'\n';
+        }
+        out+='\n';
+      });
+      return out;
     }
     if(server==='Google Drive'&&tool==='download_file_content'){
       const url='https://docs.google.com/spreadsheets/d/'+params.fileId+'/export?format=csv';
