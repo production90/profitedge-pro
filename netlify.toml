@@ -1,0 +1,36 @@
+# Netlify deployment config for ProfitEdge Pro
+# Static single-file site — no build step. Netlify serves index.html from the repo root.
+#
+# Deploy options:
+#   • Connect this GitHub repo in the Netlify UI (New site → Import from Git), or
+#   • Drag the folder onto app.netlify.com, or
+#   • CLI:  npm i -g netlify-cli && netlify deploy --prod
+#
+# IMPORTANT: after your first deploy, copy the site URL (e.g. https://YOUR-SITE.netlify.app)
+# and add it to "Authorized JavaScript origins" of your Google OAuth Client ID,
+# otherwise Sign in with Google will fail with an origin error.
+
+[build]
+  publish = "."
+  command = ""
+
+# Send index.html for the root; the app is a single page.
+[[redirects]]
+  from = "/"
+  to = "/index.html"
+  status = 200
+
+# Baseline security headers (kept permissive so the app's CDNs and Google sign-in work).
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "geolocation=(), microphone=(), camera=()"
+
+# Don't cache the HTML so updates go live immediately.
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
