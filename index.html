@@ -1419,6 +1419,9 @@ async function umAdd(){
 
   // Restore saved config
   try{const s=localStorage.getItem('zbc_cfg');if(s)Object.assign(cfg,JSON.parse(s))}catch(e){console.warn('[ZBC] localStorage parse error:',e)}
+  // Self-heal: a failed "Generate" in hosted mode can leave the placeholder id — revert it to the real default.
+  Object.keys(cfg).forEach(k=>{if(cfg[k]==='standalone-no-drive'||!cfg[k])cfg[k]=DEFAULTS[k]||cfg[k]||''});
+  try{localStorage.setItem('zbc_cfg',JSON.stringify(cfg))}catch(e){}
   restoreCardStates();
 
   // Gate the app behind Google sign-in + the Admin access list.
@@ -4896,7 +4899,18 @@ async function generateRateSheet(){
     });
 
     const newId=result?.payload?.id||result?.id||'';
-    if(!newId){stEl.innerHTML='<span class="dot dr"></span> Failed to create sheet';return}
+    if(!newId||newId==='standalone-no-drive'){
+      // Hosted (Sign-in) mode can't create Drive files — download the template and KEEP the existing sheet link.
+      try{
+        const blob=new Blob([csv],{type:'text/csv'});
+        const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+        a.download='DEPL Selling Rates - '+monthTab+'.csv';
+        document.body.appendChild(a);a.click();a.remove();
+        setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+      }catch(e){}
+      stEl.innerHTML='<span class="dot da"></span> Hosted mode can\u2019t auto-create sheets. A CSV template of '+sorted.length+' models was downloaded — import it into Google Sheets, then paste that sheet\u2019s ID above and tap <strong>Connect Existing</strong>.';
+      return;
+    }
 
     // Step 4: Save the new sheet ID
     cfg.sell=newId;
