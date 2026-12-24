@@ -403,6 +403,8 @@ body.mode-viewer::after{content:'👁 VIEW ONLY — Login to access full data';p
       <input id="set-cid" placeholder="…apps.googleusercontent.com" style="width:100%;padding:9px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.1);color:#fff;font-size:12px;box-sizing:border-box">
       <div style="font-size:11px;opacity:.8;margin:10px 0 6px">Access-Control Sheet ID <span style="opacity:.6">(tab named “Users”)</span></div>
       <input id="set-acl" placeholder="Google Sheet ID" style="width:100%;padding:9px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.1);color:#fff;font-size:12px;box-sizing:border-box">
+      <div style="font-size:11px;opacity:.8;margin:10px 0 6px">Google API key <span style="opacity:.6">(Sheets API)</span></div>
+      <input id="set-key" placeholder="AIza…" style="width:100%;padding:9px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.1);color:#fff;font-size:12px;box-sizing:border-box">
       <button onclick="saveSetup()" style="margin-top:12px;width:100%;padding:10px;border:0;border-radius:8px;background:#5b6fe0;color:#fff;font-weight:600;cursor:pointer">Save setup</button>
       <button onclick="resetSetup()" style="margin-top:8px;width:100%;padding:9px;border:1px solid rgba(255,255,255,.25);border-radius:8px;background:transparent;color:#ffd0c8;font-weight:600;cursor:pointer;font-size:12px">↺ Reset setup (clear &amp; start over)</button>
     </div>
@@ -1096,28 +1098,33 @@ const DEFAULTS={
 };
 let cfg={...DEFAULTS};
 
-// ═══ STANDALONE: Google Sheets via OAuth (Sign in with Google) ═══
-// Data is read with the signed-in user's own Google credentials — sheets stay
-// private (shared only with the people the Admin chooses). No API key is stored.
+// ═══ STANDALONE: clean Google Sign-In (identity only) + API-key data reads ═══
+// Sign-in only identifies the person (scope email/profile) → a normal Google sign-in with NO
+// "unverified app" warning and no test-user requirement. Data is read with an API key (the
+// sheets are shared "anyone with link"). The Admin allowlist still controls who gets in.
+// Admin user-management WRITES use a one-time admin authorization (write scope, on demand).
 const _GSHEETS_BASE='https://sheets.googleapis.com/v4/spreadsheets/';
-let _accessToken='';            // OAuth access token — in-memory only, never persisted
-let _tokenExpiry=0;             // epoch ms when the token expires
+let _accessToken='';            // identity access token (email/profile) — used only to read the user's email
+let _tokenExpiry=0;
+let _writeToken='';             // OAuth token with write scope — admin only, requested on demand
+let _writeTokenClient=null;
 let _currentUser=null;          // {email,name,role}
 function _getClientId(){return localStorage.getItem('pe_google_client_id')||''}
 function _getAclId(){return localStorage.getItem('pe_acl_sheet')||''}
-function _getApiKey(){return _accessToken||''}   // back-compat: callers that gated on a key now gate on the token
-function _authHeaders(){return _accessToken?{'Authorization':'Bearer '+_accessToken}:{}}
+function _getApiKey(){return localStorage.getItem('pe_api_key')||''}
+function _authHeaders(){return _accessToken?{'Authorization':'Bearer '+_accessToken}:{}}   // identity token, for userinfo only
+function _keyQS(){const k=_getApiKey();return k?('key='+encodeURIComponent(k)):''}
 const ACL_TAB='Users';          // tab name inside the Access-Control sheet
 const ROLE_LABELS={admin:'🔑 Admin',ceo:'👔 CEO',pm:'🏭 Production Manager',scm:'📦 Supply Chain Manager',viewer:'👁 Viewer'};
 function _esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 
 const mcp={
   callTool:async function(server,tool,params){
-    if(!_accessToken)throw new Error('Not signed in');
     if(server==='Google Drive'&&tool==='read_file_content'){
-      // Return each tab as "### Sheet Name: <title>" + a Markdown table — the format parseTabs/parseMD expect.
-      const url=_GSHEETS_BASE+params.fileId+'?fields='+encodeURIComponent('sheets(properties.title,data.rowData.values.formattedValue)');
-      const r=await fetch(url,{headers:_authHeaders()});if(!r.ok)throw new Error('Drive read failed: '+r.status);
+      // Read every tab via the Sheets API with an API key; emit the "### Sheet Name:" + Markdown format parseTabs expects.
+      if(!_getApiKey())throw new Error('API key not set — open ⚙ Setup');
+      const url=_GSHEETS_BASE+params.fileId+'?fields='+encodeURIComponent('sheets(properties.title,data.rowData.values.formattedValue)')+'&'+_keyQS();
+      const r=await fetch(url);if(!r.ok)throw new Error('Drive read failed: '+r.status);
       const d=await r.json();
       let out='';
       (d.sheets||[]).forEach(s=>{
@@ -1139,13 +1146,15 @@ const mcp={
       return out;
     }
     if(server==='Google Drive'&&tool==='download_file_content'){
+      // Keyless CSV export works for sheets shared "anyone with link".
       const url='https://docs.google.com/spreadsheets/d/'+params.fileId+'/export?format=csv';
-      const r=await fetch(url,{headers:_authHeaders()});if(!r.ok)throw new Error('CSV export failed: '+r.status);
+      const r=await fetch(url);if(!r.ok)throw new Error('CSV export failed: '+r.status);
       return await r.text();
     }
     if(server==='Google Sheets'&&tool==='get_values'){
-      const url=_GSHEETS_BASE+params.spreadsheetId+'/values/'+encodeURIComponent(params.range);
-      const r=await fetch(url,{headers:_authHeaders()});if(!r.ok)throw new Error('Sheets read failed: '+r.status);
+      if(!_getApiKey())throw new Error('API key not set');
+      const url=_GSHEETS_BASE+params.spreadsheetId+'/values/'+encodeURIComponent(params.range)+'?'+_keyQS();
+      const r=await fetch(url);if(!r.ok)throw new Error('Sheets read failed: '+r.status);
       return await r.json();
     }
     if(server==='Google Drive'&&tool==='create_file'){
@@ -1236,7 +1245,7 @@ function _initTokenClient(){
   if(!cid||typeof google==='undefined'||!google.accounts||!google.accounts.oauth2)return null;
   _tokenClient=google.accounts.oauth2.initTokenClient({
     client_id:cid,
-    scope:'email profile https://www.googleapis.com/auth/spreadsheets',
+    scope:'email profile',   // identity only → normal Google sign-in, no "unverified app" warning
     callback:async(resp)=>{
       if(resp.error){authError('Sign-in failed: '+resp.error);return}
       _accessToken=resp.access_token;
@@ -1250,11 +1259,30 @@ function _initTokenClient(){
 function doGoogleSignIn(){
   if(!_getClientId()){showSetup(true);authError('Enter your Google Client ID first (⚙ Setup).');return}
   if(!_getAclId()){showSetup(true);authError('Enter your Access-Control Sheet ID first (⚙ Setup).');return}
+  if(!_getApiKey()){showSetup(true);authError('Enter your Google API key first (⚙ Setup).');return}
   if(!_tokenClient)_initTokenClient();
   if(!_tokenClient){authError('Sign-in not ready yet — reload the page and try again.');return}
   authStatus('Opening Google sign-in…');
-  _tokenClient.requestAccessToken({prompt:_currentUser?'':'consent'});
+  _tokenClient.requestAccessToken({prompt:_currentUser?'':''});
 }
+
+// Admin-only: get a write-scoped token on demand (for adding/enabling users). Requires the admin to be a Google test user.
+function _ensureWriteToken(){
+  return new Promise((resolve,reject)=>{
+    if(_writeToken)return resolve(_writeToken);
+    const cid=_getClientId();
+    if(!cid||typeof google==='undefined'||!google.accounts||!google.accounts.oauth2)return reject(new Error('Google sign-in not ready'));
+    if(!_writeTokenClient){
+      _writeTokenClient=google.accounts.oauth2.initTokenClient({
+        client_id:cid,
+        scope:'https://www.googleapis.com/auth/spreadsheets',
+        callback:(resp)=>{ if(resp.error){reject(new Error('Authorization failed: '+resp.error));return} _writeToken=resp.access_token; resolve(_writeToken); }
+      });
+    }
+    try{_writeTokenClient.requestAccessToken();}catch(e){reject(e);}  // shows consent first time, silent after
+  });
+}
+function _writeHeaders(){return {'Content-Type':'application/json','Authorization':'Bearer '+_writeToken};}
 
 function _maybeRefresh(){
   if(_tokenClient&&_tokenExpiry&&Date.now()>_tokenExpiry-120000){
@@ -1273,8 +1301,9 @@ async function _fetchUserProfile(){
 async function readAcl(){
   const id=_getAclId();
   if(!id)throw new Error('No Access-Control sheet configured');
-  const url=_GSHEETS_BASE+id+'/values/'+encodeURIComponent(ACL_TAB+'!A2:E');
-  const r=await fetch(url,{headers:_authHeaders()});
+  if(!_getApiKey())throw new Error('API key not set');
+  const url=_GSHEETS_BASE+id+'/values/'+encodeURIComponent(ACL_TAB+'!A2:E')+'?'+_keyQS();
+  const r=await fetch(url);
   if(!r.ok)throw new Error('Access list read failed ('+r.status+')');
   const d=await r.json();const rows=d.values||[];
   return rows.map((row,i)=>({
@@ -1287,16 +1316,18 @@ async function readAcl(){
   })).filter(u=>u.email);
 }
 async function aclAppend(email,name,role){
+  await _ensureWriteToken();
   const id=_getAclId();
   const url=_GSHEETS_BASE+id+'/values/'+encodeURIComponent(ACL_TAB+'!A:E')+':append?valueInputOption=USER_ENTERED';
   const body={values:[[email.toLowerCase(),name,role,'TRUE',new Date().toISOString().slice(0,10)]]};
-  const r=await fetch(url,{method:'POST',headers:Object.assign({'Content-Type':'application/json'},_authHeaders()),body:JSON.stringify(body)});
+  const r=await fetch(url,{method:'POST',headers:_writeHeaders(),body:JSON.stringify(body)});
   if(!r.ok)throw new Error('('+r.status+') '+(await r.text()).slice(0,180));
 }
 async function aclUpdateCell(rowNum,col,value){   // col 'C'=role, 'D'=enabled
+  await _ensureWriteToken();
   const id=_getAclId();
   const url=_GSHEETS_BASE+id+'/values/'+encodeURIComponent(ACL_TAB+'!'+col+rowNum)+'?valueInputOption=USER_ENTERED';
-  const r=await fetch(url,{method:'PUT',headers:Object.assign({'Content-Type':'application/json'},_authHeaders()),body:JSON.stringify({values:[[value]]})});
+  const r=await fetch(url,{method:'PUT',headers:_writeHeaders(),body:JSON.stringify({values:[[value]]})});
   if(!r.ok)throw new Error('('+r.status+') '+(await r.text()).slice(0,180));
 }
 
@@ -1343,23 +1374,24 @@ function hideAllOverlays(){['login-overlay','pending-overlay'].forEach(id=>{cons
 function showSetup(v){
   const p=document.getElementById('setup-panel');if(!p)return;
   p.style.display=v?'block':'none';
-  if(v){document.getElementById('set-cid').value=_getClientId();document.getElementById('set-acl').value=_getAclId();}
+  if(v){document.getElementById('set-cid').value=_getClientId();document.getElementById('set-acl').value=_getAclId();document.getElementById('set-key').value=_getApiKey();}
 }
 function saveSetup(){
   localStorage.setItem('pe_google_client_id',document.getElementById('set-cid').value.trim());
   localStorage.setItem('pe_acl_sheet',document.getElementById('set-acl').value.trim());
+  localStorage.setItem('pe_api_key',document.getElementById('set-key').value.trim());
   _tokenClient=null;_initTokenClient();
   showSetup(false);authStatus('Saved. Now click “Sign in with Google”.');
 }
 function resetSetup(){
-  if(!confirm('Clear the saved Google Client ID and Access-Control Sheet ID, sign out, and start Setup over?'))return;
+  if(!confirm('Clear the saved Client ID, Access-Control Sheet ID and API key, sign out, and start Setup over?'))return;
   try{
     localStorage.removeItem('pe_google_client_id');
     localStorage.removeItem('pe_acl_sheet');
+    localStorage.removeItem('pe_api_key');
   }catch(e){}
-  _accessToken='';_currentUser=null;_tokenClient=null;
-  const a=document.getElementById('set-cid'),b=document.getElementById('set-acl');
-  if(a)a.value='';if(b)b.value='';
+  _accessToken='';_writeToken='';_currentUser=null;_tokenClient=null;_writeTokenClient=null;
+  ['set-cid','set-acl','set-key'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
   location.reload();
 }
 function showPending(email,known){
@@ -1404,7 +1436,7 @@ async function umAdd(){
   const role=document.getElementById('um-role').value;
   if(!email||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){alert('Enter a valid Google email address.');return}
   try{await aclAppend(email,name,role);document.getElementById('um-email').value='';document.getElementById('um-name').value='';openUserMgmt();}
-  catch(e){alert('Could not add user: '+e.message+'\n\nMake sure the Access-Control sheet has a tab named "Users" (headers: Email, Name, Role, Enabled, AddedOn) and is shared with you as Editor.');}
+  catch(e){alert('Could not add user: '+e.message+'\n\nChecklist:\n• The first time you manage users, approve the Google authorization pop-up (your own admin account must be a Google "test user").\n• The Access-Control sheet has a tab named "Users" (headers: Email, Name, Role, Enabled, AddedOn) and is shared with you as Editor.');}
 }
 
 // ─── Init ───
