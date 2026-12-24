@@ -1109,9 +1109,28 @@ let _tokenExpiry=0;
 let _writeToken='';             // OAuth token with write scope — admin only, requested on demand
 let _writeTokenClient=null;
 let _currentUser=null;          // {email,name,role}
-function _getClientId(){return localStorage.getItem('pe_google_client_id')||''}
-function _getAclId(){return localStorage.getItem('pe_acl_sheet')||''}
-function _getApiKey(){return localStorage.getItem('pe_api_key')||''}
+// Baked-in configuration so no user ever needs the Setup screen (Setup still overrides per-device).
+// Only the OAuth Client ID (public) and sheet IDs are stored — no secret. Reads are keyless public CSV.
+const CFG_CLIENT_ID='959265043023-44libncuu4ou0ed276ematp65vsmq09v.apps.googleusercontent.com';
+const CFG_ACL_SHEET='1aGXcidpAzzZsK6gx20PkMTrKt1wn2VoY5cD5CpU8bqM';
+function _getClientId(){return localStorage.getItem('pe_google_client_id')||CFG_CLIENT_ID}
+function _getAclId(){return localStorage.getItem('pe_acl_sheet')||CFG_ACL_SHEET}
+function _getApiKey(){return localStorage.getItem('pe_api_key')||''}   // reads are keyless now; kept only for back-compat
+function _csvExportUrl(id,gid){return 'https://docs.google.com/spreadsheets/d/'+id+'/export?format=csv'+(gid!=null?'&gid='+gid:'');}
+// Robust CSV parser — handles quoted fields with embedded commas/newlines/quotes.
+function _parseCSV(text){
+  const rows=[];let row=[],cur='',q=false;
+  for(let i=0;i<text.length;i++){const c=text[i];
+    if(q){ if(c==='"'){ if(text[i+1]==='"'){cur+='"';i++;} else q=false; } else cur+=c; }
+    else if(c==='"')q=true;
+    else if(c===','){row.push(cur);cur='';}
+    else if(c==='\n'){row.push(cur);rows.push(row);row=[];cur='';}
+    else if(c==='\r'){}
+    else cur+=c;
+  }
+  if(cur!==''||row.length){row.push(cur);rows.push(row);}
+  return rows;
+}
 function _authHeaders(){return _accessToken?{'Authorization':'Bearer '+_accessToken}:{}}   // identity token, for userinfo only
 function _keyQS(){const k=_getApiKey();return k?('key='+encodeURIComponent(k)):''}
 const ACL_TAB='Users';          // tab name inside the Access-Control sheet
@@ -1121,41 +1140,36 @@ function _esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;'
 const mcp={
   callTool:async function(server,tool,params){
     if(server==='Google Drive'&&tool==='read_file_content'){
-      // Read every tab via the Sheets API with an API key; emit the "### Sheet Name:" + Markdown format parseTabs expects.
-      if(!_getApiKey())throw new Error('API key not set — open ⚙ Setup');
-      const url=_GSHEETS_BASE+params.fileId+'?fields='+encodeURIComponent('sheets(properties.title,data.rowData.values.formattedValue)')+'&'+_keyQS();
-      const r=await fetch(url);if(!r.ok)throw new Error('Drive read failed: '+r.status);
-      const d=await r.json();
-      let out='';
-      (d.sheets||[]).forEach(s=>{
-        const title=(s.properties&&s.properties.title)||'Sheet';
-        const rowData=(s.data&&s.data[0]&&s.data[0].rowData)||[];
-        const matrix=rowData.map(row=>(row.values||[]).map(v=>(v&&v.formattedValue!=null?String(v.formattedValue):'')));
-        while(matrix.length&&matrix[matrix.length-1].every(c=>c===''))matrix.pop();   // trim empty trailing rows
-        out+='### Sheet Name: '+title+'\n';
-        if(matrix.length){
-          const cols=Math.max.apply(null,matrix.map(r=>r.length).concat(1));
-          const cell=c=>String(c==null?'':c).replace(/\|/g,'/').replace(/\r?\n/g,' ');
-          const line=cells=>'| '+Array.from({length:cols},(_,i)=>cell(cells[i]||'')).join(' | ')+' |';
-          out+=line(matrix[0])+'\n';
-          out+='| '+Array.from({length:cols},()=>'---').join(' | ')+' |\n';
-          for(let i=1;i<matrix.length;i++)out+=line(matrix[i])+'\n';
-        }
-        out+='\n';
-      });
+      // Keyless: export the sheet as public CSV, then emit the "### Sheet Name:" + Markdown format parseTabs expects.
+      const r=await fetch(_csvExportUrl(params.fileId));if(!r.ok)throw new Error('Drive read failed: '+r.status);
+      const matrix=_parseCSV(await r.text());
+      while(matrix.length&&matrix[matrix.length-1].every(c=>c===''))matrix.pop();   // trim empty trailing rows
+      let out='### Sheet Name: Sheet1\n';
+      if(matrix.length){
+        const cols=Math.max.apply(null,matrix.map(r=>r.length).concat(1));
+        const cell=c=>String(c==null?'':c).replace(/\|/g,'/').replace(/\r?\n/g,' ');
+        const line=cells=>'| '+Array.from({length:cols},(_,i)=>cell(cells[i]||'')).join(' | ')+' |';
+        out+=line(matrix[0])+'\n';
+        out+='| '+Array.from({length:cols},()=>'---').join(' | ')+' |\n';
+        for(let i=1;i<matrix.length;i++)out+=line(matrix[i])+'\n';
+      }
+      out+='\n';
       return out;
     }
     if(server==='Google Drive'&&tool==='download_file_content'){
       // Keyless CSV export works for sheets shared "anyone with link".
-      const url='https://docs.google.com/spreadsheets/d/'+params.fileId+'/export?format=csv';
-      const r=await fetch(url);if(!r.ok)throw new Error('CSV export failed: '+r.status);
+      const r=await fetch(_csvExportUrl(params.fileId));if(!r.ok)throw new Error('CSV export failed: '+r.status);
       return await r.text();
     }
     if(server==='Google Sheets'&&tool==='get_values'){
-      if(!_getApiKey())throw new Error('API key not set');
-      const url=_GSHEETS_BASE+params.spreadsheetId+'/values/'+encodeURIComponent(params.range)+'?'+_keyQS();
+      // Keyless gviz CSV for a specific tab + range, e.g. range "'Day 2 Day'!A1:AK25".
+      const m=String(params.range||'').match(/^'?([^'!]+?)'?!(.+)$/);
+      const sheet=m?m[1]:'';const a1=m?m[2]:(params.range||'');
+      let url='https://docs.google.com/spreadsheets/d/'+params.spreadsheetId+'/gviz/tq?tqx=out:csv';
+      if(sheet)url+='&sheet='+encodeURIComponent(sheet);
+      if(a1)url+='&range='+encodeURIComponent(a1);
       const r=await fetch(url);if(!r.ok)throw new Error('Sheets read failed: '+r.status);
-      return await r.json();
+      return {values:_parseCSV(await r.text())};
     }
     if(server==='Google Drive'&&tool==='create_file'){
       console.warn('[Standalone] Drive create_file not supported — use manual download');
@@ -1259,7 +1273,6 @@ function _initTokenClient(){
 function doGoogleSignIn(){
   if(!_getClientId()){showSetup(true);authError('Enter your Google Client ID first (⚙ Setup).');return}
   if(!_getAclId()){showSetup(true);authError('Enter your Access-Control Sheet ID first (⚙ Setup).');return}
-  if(!_getApiKey()){showSetup(true);authError('Enter your Google API key first (⚙ Setup).');return}
   if(!_tokenClient)_initTokenClient();
   if(!_tokenClient){authError('Sign-in not ready yet — reload the page and try again.');return}
   authStatus('Opening Google sign-in…');
@@ -1301,11 +1314,10 @@ async function _fetchUserProfile(){
 async function readAcl(){
   const id=_getAclId();
   if(!id)throw new Error('No Access-Control sheet configured');
-  if(!_getApiKey())throw new Error('API key not set');
-  const url=_GSHEETS_BASE+id+'/values/'+encodeURIComponent(ACL_TAB+'!A2:E')+'?'+_keyQS();
-  const r=await fetch(url);
+  // Keyless: export the Users tab (first/only tab) as public CSV; row 1 is the header.
+  const r=await fetch(_csvExportUrl(id));
   if(!r.ok)throw new Error('Access list read failed ('+r.status+')');
-  const d=await r.json();const rows=d.values||[];
+  const all=_parseCSV(await r.text());const rows=all.slice(1);
   return rows.map((row,i)=>({
     rowNum:i+2,
     email:(row[0]||'').trim().toLowerCase(),
@@ -3089,7 +3101,7 @@ const LINE_CAPACITIES={
 async function loadLinePerformance(){
   try{
     const _mcp=mcp;
-    if(!_getApiKey()){console.warn('[PPX-OEE] No API key');return}
+    if(!DISPATCH_SHEET_ID){console.warn('[PPX-OEE] No dispatch sheet');return}
 
     // Helper to extract values array from Sheets API response
     function extractValues(res){
