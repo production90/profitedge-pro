@@ -1342,6 +1342,13 @@ async function aclUpdateCell(rowNum,col,value){   // col 'C'=role, 'D'=enabled
   const r=await fetch(url,{method:'PUT',headers:_writeHeaders(),body:JSON.stringify({values:[[value]]})});
   if(!r.ok)throw new Error('('+r.status+') '+(await r.text()).slice(0,180));
 }
+async function aclDelete(rowNum){   // clear the whole row (user filtered out on next read)
+  await _ensureWriteToken();
+  const id=_getAclId();
+  const url=_GSHEETS_BASE+id+'/values/'+encodeURIComponent(ACL_TAB+'!A'+rowNum+':E'+rowNum)+':clear';
+  const r=await fetch(url,{method:'POST',headers:_writeHeaders()});
+  if(!r.ok)throw new Error('('+r.status+') '+(await r.text()).slice(0,180));
+}
 
 async function onSignedIn(){
   authStatus('Checking your access…');
@@ -1434,7 +1441,7 @@ function renderUM(acl){
     <td style="padding:7px 8px"><div style="font-weight:600">${_esc(u.name||'—')}</div><div style="font-size:11px;color:var(--ink-3)">${_esc(u.email)}</div></td>
     <td style="padding:7px 8px"><select onchange="umSetRole(${u.rowNum},this.value)" style="padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:var(--ground);color:var(--ink)">${roles.map(r=>`<option value="${r}"${u.role===r?' selected':''}>${_esc(ROLE_LABELS[r]||r)}</option>`).join('')}</select></td>
     <td style="padding:7px 8px;text-align:center">${u.enabled?'<span style="color:var(--ok);font-weight:700">● Enabled</span>':'<span style="color:var(--crit);font-weight:700">○ Disabled</span>'}</td>
-    <td style="padding:7px 8px;text-align:center"><button onclick="umToggle(${u.rowNum},${u.enabled?'false':'true'})" style="padding:4px 12px;border-radius:6px;border:0;cursor:pointer;color:#fff;font-size:11px;background:${u.enabled?'#c62828':'#2e7d32'}">${u.enabled?'Disable':'Enable'}</button></td>
+    <td style="padding:7px 8px;text-align:center;white-space:nowrap"><button onclick="umToggle(${u.rowNum},${u.enabled?'false':'true'})" style="padding:4px 12px;border-radius:6px;border:0;cursor:pointer;color:#fff;font-size:11px;background:${u.enabled?'#c62828':'#2e7d32'}">${u.enabled?'Disable':'Enable'}</button> <button onclick="umRemove(${u.rowNum})" title="Remove from access list" style="padding:4px 10px;border-radius:6px;border:0;cursor:pointer;color:#fff;font-size:11px;background:#6b7280;margin-left:4px">🗑 Remove</button></td>
   </tr>`).join('');
   document.getElementById('um-body').innerHTML=`<table style="width:100%;border-collapse:collapse;font-size:13px">
     <thead><tr style="background:var(--surface-2);text-align:left"><th style="padding:7px 8px">User</th><th style="padding:7px 8px">Role</th><th style="padding:7px 8px;text-align:center">Status</th><th style="padding:7px 8px;text-align:center">Action</th></tr></thead>
@@ -1442,6 +1449,10 @@ function renderUM(acl){
 }
 async function umSetRole(rowNum,role){try{await aclUpdateCell(rowNum,'C',role);openUserMgmt();}catch(e){alert('Could not update role: '+e.message)}}
 async function umToggle(rowNum,enable){try{await aclUpdateCell(rowNum,'D',enable?'TRUE':'FALSE');openUserMgmt();}catch(e){alert('Could not update status: '+e.message)}}
+async function umRemove(rowNum){
+  if(!confirm('Remove this user from the access list? They will no longer be able to open ProfitEdge.'))return;
+  try{await aclDelete(rowNum);openUserMgmt();}catch(e){alert('Could not remove user: '+e.message)}
+}
 async function umAdd(){
   const email=document.getElementById('um-email').value.trim();
   const name=document.getElementById('um-name').value.trim();
