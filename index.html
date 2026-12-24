@@ -1140,37 +1140,40 @@ function _esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;'
 
 const mcp={
   callTool:async function(server,tool,params){
+    if(!_accessToken)throw new Error('Not signed in');
     if(server==='Google Drive'&&tool==='read_file_content'){
-      // Keyless: export the sheet as public CSV, then emit the "### Sheet Name:" + Markdown format parseTabs expects.
-      const r=await fetch(_csvExportUrl(params.fileId));if(!r.ok)throw new Error('Drive read failed: '+r.status);
-      const matrix=_parseCSV(await r.text());
-      while(matrix.length&&matrix[matrix.length-1].every(c=>c===''))matrix.pop();   // trim empty trailing rows
-      let out='### Sheet Name: Sheet1\n';
-      if(matrix.length){
-        const cols=Math.max.apply(null,matrix.map(r=>r.length).concat(1));
-        const cell=c=>String(c==null?'':c).replace(/\|/g,'/').replace(/\r?\n/g,' ');
-        const line=cells=>'| '+Array.from({length:cols},(_,i)=>cell(cells[i]||'')).join(' | ')+' |';
-        out+=line(matrix[0])+'\n';
-        out+='| '+Array.from({length:cols},()=>'---').join(' | ')+' |\n';
-        for(let i=1;i<matrix.length;i++)out+=line(matrix[i])+'\n';
-      }
-      out+='\n';
+      // Authenticated read via the Sheets API (private sheets); emit "### Sheet Name:" + Markdown for parseTabs.
+      const url=_GSHEETS_BASE+params.fileId+'?fields='+encodeURIComponent('sheets(properties.title,data.rowData.values.formattedValue)');
+      const r=await fetch(url,{headers:_authHeaders()});if(!r.ok)throw new Error('Drive read failed: '+r.status);
+      const d=await r.json();
+      let out='';
+      (d.sheets||[]).forEach(s=>{
+        const title=(s.properties&&s.properties.title)||'Sheet';
+        const rowData=(s.data&&s.data[0]&&s.data[0].rowData)||[];
+        const matrix=rowData.map(row=>(row.values||[]).map(v=>(v&&v.formattedValue!=null?String(v.formattedValue):'')));
+        while(matrix.length&&matrix[matrix.length-1].every(c=>c===''))matrix.pop();   // trim empty trailing rows
+        out+='### Sheet Name: '+title+'\n';
+        if(matrix.length){
+          const cols=Math.max.apply(null,matrix.map(r=>r.length).concat(1));
+          const cell=c=>String(c==null?'':c).replace(/\|/g,'/').replace(/\r?\n/g,' ');
+          const line=cells=>'| '+Array.from({length:cols},(_,i)=>cell(cells[i]||'')).join(' | ')+' |';
+          out+=line(matrix[0])+'\n';
+          out+='| '+Array.from({length:cols},()=>'---').join(' | ')+' |\n';
+          for(let i=1;i<matrix.length;i++)out+=line(matrix[i])+'\n';
+        }
+        out+='\n';
+      });
       return out;
     }
     if(server==='Google Drive'&&tool==='download_file_content'){
-      // Keyless CSV export works for sheets shared "anyone with link".
-      const r=await fetch(_csvExportUrl(params.fileId));if(!r.ok)throw new Error('CSV export failed: '+r.status);
+      const url='https://docs.google.com/spreadsheets/d/'+params.fileId+'/export?format=csv';
+      const r=await fetch(url,{headers:_authHeaders()});if(!r.ok)throw new Error('CSV export failed: '+r.status);
       return await r.text();
     }
     if(server==='Google Sheets'&&tool==='get_values'){
-      // Keyless gviz CSV for a specific tab + range, e.g. range "'Day 2 Day'!A1:AK25".
-      const m=String(params.range||'').match(/^'?([^'!]+?)'?!(.+)$/);
-      const sheet=m?m[1]:'';const a1=m?m[2]:(params.range||'');
-      let url='https://docs.google.com/spreadsheets/d/'+params.spreadsheetId+'/gviz/tq?tqx=out:csv';
-      if(sheet)url+='&sheet='+encodeURIComponent(sheet);
-      if(a1)url+='&range='+encodeURIComponent(a1);
-      const r=await fetch(url);if(!r.ok)throw new Error('Sheets read failed: '+r.status);
-      return {values:_parseCSV(await r.text())};
+      const url=_GSHEETS_BASE+params.spreadsheetId+'/values/'+encodeURIComponent(params.range);
+      const r=await fetch(url,{headers:_authHeaders()});if(!r.ok)throw new Error('Sheets read failed: '+r.status);
+      return await r.json();
     }
     if(server==='Google Drive'&&tool==='create_file'){
       console.warn('[Standalone] Drive create_file not supported — use manual download');
@@ -1260,7 +1263,7 @@ function _initTokenClient(){
   if(!cid||typeof google==='undefined'||!google.accounts||!google.accounts.oauth2)return null;
   _tokenClient=google.accounts.oauth2.initTokenClient({
     client_id:cid,
-    scope:'email profile',   // identity only → normal Google sign-in, no "unverified app" warning
+    scope:'email profile https://www.googleapis.com/auth/spreadsheets',   // read private sheets with the user's own access
     callback:async(resp)=>{
       if(resp.error){authError('Sign-in failed: '+resp.error);return}
       _accessToken=resp.access_token;
@@ -1280,23 +1283,9 @@ function doGoogleSignIn(){
   _tokenClient.requestAccessToken({prompt:_currentUser?'':''});
 }
 
-// Admin-only: get a write-scoped token on demand (for adding/enabling users). Requires the admin to be a Google test user.
-function _ensureWriteToken(){
-  return new Promise((resolve,reject)=>{
-    if(_writeToken)return resolve(_writeToken);
-    const cid=_getClientId();
-    if(!cid||typeof google==='undefined'||!google.accounts||!google.accounts.oauth2)return reject(new Error('Google sign-in not ready'));
-    if(!_writeTokenClient){
-      _writeTokenClient=google.accounts.oauth2.initTokenClient({
-        client_id:cid,
-        scope:'https://www.googleapis.com/auth/spreadsheets',
-        callback:(resp)=>{ if(resp.error){reject(new Error('Authorization failed: '+resp.error));return} _writeToken=resp.access_token; resolve(_writeToken); }
-      });
-    }
-    try{_writeTokenClient.requestAccessToken();}catch(e){reject(e);}  // shows consent first time, silent after
-  });
-}
-function _writeHeaders(){return {'Content-Type':'application/json','Authorization':'Bearer '+_writeToken};}
+// The main sign-in token already carries the spreadsheets (write) scope, so writes use it directly.
+function _ensureWriteToken(){return Promise.resolve(_accessToken);}
+function _writeHeaders(){return {'Content-Type':'application/json','Authorization':'Bearer '+_accessToken};}
 
 function _maybeRefresh(){
   if(_tokenClient&&_tokenExpiry&&Date.now()>_tokenExpiry-120000){
@@ -1315,10 +1304,11 @@ async function _fetchUserProfile(){
 async function readAcl(){
   const id=_getAclId();
   if(!id)throw new Error('No Access-Control sheet configured');
-  // Keyless: export the Users tab (first/only tab) as public CSV; row 1 is the header.
-  const r=await fetch(_csvExportUrl(id));
+  // Authenticated read of the Users tab via the Sheets API.
+  const url=_GSHEETS_BASE+id+'/values/'+encodeURIComponent(ACL_TAB+'!A2:E');
+  const r=await fetch(url,{headers:_authHeaders()});
   if(!r.ok)throw new Error('Access list read failed ('+r.status+')');
-  const all=_parseCSV(await r.text());const rows=all.slice(1);
+  const d=await r.json();const rows=d.values||[];
   return rows.map((row,i)=>({
     rowNum:i+2,
     email:(row[0]||'').trim().toLowerCase(),
